@@ -31,7 +31,7 @@ test("migração preserva pedidos Pix e pode ser repetida", async () => {
   assert.equal(
     db.prepare("SELECT payment_provider FROM orders WHERE id='old-order'").get()
       .payment_provider,
-    "uvvipay",
+    "legacy",
   );
   assert.equal(
     db.prepare("SELECT status FROM orders").get().status,

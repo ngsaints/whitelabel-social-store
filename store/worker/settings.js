@@ -20,18 +20,31 @@ export const secretFields = [
   "revantApiKey",
   "revantWebhookSecret",
 ];
+// Somente estes campos vão para o navegador; qualquer outro valor salvo
+// (inclusive credenciais de integrações antigas) fica no servidor.
+const publicFields = [
+  "initialized",
+  "adminEmail",
+  "name",
+  "tagline",
+  "accent",
+  "logoData",
+  "resendFrom",
+  "currency",
+  "hiddenServices",
+  "markup",
+  "exchangeRate",
+  "salesEnabled",
+];
 export function publicSettings(value) {
   const safe = {
     revantEnabled: value.revantEnabled !== false,
     stripeEnabled: Boolean(value.stripeEnabled),
-    ...value,
   };
+  for (const key of publicFields) if (key in value) safe[key] = value[key];
   for (const key of secretFields) {
     safe[key] = "";
     safe[key + "Configured"] = Boolean(value[key]);
   }
-  // Credenciais da UvviPay de instalações antigas nunca vão para o navegador.
-  for (const key of ["uvviClientId", "uvviClientSecret", "webhookSecret"])
-    delete safe[key];
   return safe;
 }

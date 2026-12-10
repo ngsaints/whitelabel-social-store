@@ -261,7 +261,7 @@ export async function paymentApi(request, env) {
           "chargedback",
         ].includes(order.status)
       ) {
-        // Legacy 'uvvipay' orders are not reconciled; only return their stored status.
+        // Pedidos de gateways que não existem mais só devolvem o status salvo.
         if (order.payment_provider === "stripe")
           await reconcileStripe(env, config, order);
         else if (order.payment_provider === "revantpay")

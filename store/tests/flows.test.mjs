@@ -428,10 +428,10 @@ test("instalação, segredos, OTP, Pix e webhook idempotente", async () => {
       ).response.status,
       409,
     );
-    // Legacy uvvipay orders return stored status without calling Revant API.
+    // Pedidos de gateway antigo devolvem o status salvo sem chamar a Revant.
     const legacyId = crypto.randomUUID();
     db.prepare(
-      "INSERT INTO orders(id,owner,service_id,service_name,quantity,amount,status,customer,payment_id,payment_provider,created_at) VALUES(?,?,?,?,100,1000,'waiting_payment','placeholder','legacy-pay','uvvipay',datetime('now'))",
+      "INSERT INTO orders(id,owner,service_id,service_name,quantity,amount,status,customer,payment_id,payment_provider,created_at) VALUES(?,?,?,?,100,1000,'waiting_payment','placeholder','legacy-pay','legacy',datetime('now'))",
     ).run(
       legacyId,
       (await req("/api/orders/" + id, "GET", null, { Authorization: "Bearer " + owner }))
