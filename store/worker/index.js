@@ -43,10 +43,10 @@ export default {
         },
       );
     if (
-      path === "/api/admin/webhook" ||
+      path === "/api/admin/revant/test" ||
       path === "/api/admin/stripe/webhook" ||
       path === "/api/webhooks/stripe" ||
-      path === "/api/webhooks/uvvipay" ||
+      path === "/api/webhooks/revantpay" ||
       path === "/api/checkout" ||
       path.startsWith("/api/orders/")
     )

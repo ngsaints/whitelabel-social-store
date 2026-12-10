@@ -5,35 +5,16 @@ import {
   registerStripeWebhook,
   safeStripeUrl,
 } from "./stripe.js";
+import { revant, verifyRevantSignature } from "./revantpay.js";
 import { fulfillOrder } from "./fulfillment.js";
 import { paymentMethods } from "./gateways.js";
 import { sql } from "./turso.js";
-import { settings, saveSettings } from "./settings.js";
-import { digest, hmac, equal, session, seal, unseal } from "./security.js";
+import { settings } from "./settings.js";
+import { digest, session, seal, unseal } from "./security.js";
 import { catalog } from "./catalog.js";
 import { rateLimit, clientIp, tooMany } from "./limits.js";
 const reply = (data, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
-export async function uvvi(config, path, method = "GET", body, key) {
-  const base =
-    config.uvviEnvironment === "production"
-      ? "https://api.uvvipay.com.br"
-      : "https://api-staging.uvvipay.com.br";
-  const response = await fetch(base + path, {
-    method,
-    headers: {
-      "client-id": config.uvviClientId,
-      "client-secret": config.uvviClientSecret,
-      "Content-Type": "application/json",
-      ...(key ? { "x-idempotency-key": key } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-    signal: AbortSignal.timeout(15000),
-  });
-  const data = await response.json();
-  if (!response.ok) throw Error("Provedor de pagamento indisponível");
-  return data;
-}
 async function getOrder(env, id) {
   const data = await sql(env, "SELECT * FROM orders WHERE id=?", [id]);
   return data.rows.length
@@ -61,7 +42,7 @@ export async function paymentApi(request, env) {
       return await stripeWebhook(request, env, config);
     if (path === "/api/admin/stripe/webhook")
       return await registerStripeWebhook(request, env, config);
-    if (path === "/api/admin/webhook") {
+    if (path === "/api/admin/revant/test") {
       const auth = await session(request, env);
       if (!auth || auth.email !== config.adminEmail)
         return reply({ error: "Faça login." }, 401);
@@ -70,52 +51,82 @@ export async function paymentApi(request, env) {
         request.headers.get("origin") !== new URL(request.url).origin
       )
         return reply({ error: "Origem inválida." }, 403);
-      if (new URL(request.url).protocol !== "https:")
+      if (!config.revantApiKey)
         return reply(
-          { error: "O registro do webhook exige uma URL pública HTTPS." },
+          { error: "Salve a chave API da Revant Pay antes de testar o webhook." },
           400,
         );
-      if (config.webhookRegistered) return reply({ ok: true });
-      await uvvi(config, "/v1/webhooks", "POST", {
-        webhook_url: new URL(request.url).origin + "/api/webhooks/uvvipay",
-        events: [
-          "transaction.paid",
-          "transaction.refunded",
-          "transaction.chargedback",
-          "transaction.cancelled",
-          "transaction.expired",
-        ],
-        hmac_secret: config.webhookSecret,
+      if (new URL(request.url).protocol !== "https:")
+        return reply(
+          { error: "O teste do webhook exige uma URL pública HTTPS." },
+          400,
+        );
+      const result = await revant(config, "/webhooks/test", "POST", {
+        webhook_url: new URL(request.url).origin + "/api/webhooks/revantpay",
       });
-      await saveSettings(env, { ...config, webhookRegistered: true });
-      return reply({ ok: true });
+      return reply({ ok: Boolean(result.ok), status: result.status ?? null });
     }
-    if (path === "/api/webhooks/uvvipay") {
+    if (path === "/api/webhooks/revantpay") {
       if (request.method !== "POST")
         return reply({ error: "Método inválido" }, 405);
       const raw = await request.text();
       if (raw.length > 50000) return reply({}, 413);
-      const timestamp = request.headers.get("X-UvviPay-Timestamp") || "";
-      const signature = request.headers.get("X-UvviPay-Signature") || "";
+      const signature = request.headers.get("X-Revantpay-Signature") || "";
       if (
-        !config.webhookSecret ||
-        !/^\d+$/.test(timestamp) ||
-        Math.abs(Date.now() / 1000 - Number(timestamp)) > 300 ||
-        !equal(
-          "sha256=" + (await hmac(config.webhookSecret, timestamp + "." + raw)),
+        !(await verifyRevantSignature(
+          config.revantWebhookSecret,
           signature,
-        )
+          raw,
+        ))
       )
         return reply({ error: "Assinatura inválida" }, 401);
-      const payload = JSON.parse(raw);
-      if (!payload.id) return reply({ ok: true });
-      const found = await sql(
-        env,
-        "SELECT id FROM orders WHERE payment_id=? AND payment_provider='uvvipay'",
-        [payload.id],
-      );
-      if (!found.rows.length) return reply({ ok: true });
+      let payload;
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        return reply({ ok: true });
+      }
+      if (
+        payload?.event &&
+        ![
+          "charge.paid",
+          "charge.approved",
+          "charge.refunded",
+          "charge.failed",
+          "charge.expired",
+          "charge.cancelled",
+          "charge.canceled",
+        ].includes(payload.event)
+      )
+        return reply({ ok: true });
+      const chargeId =
+        payload?.data?.charge_id ||
+        payload?.data?.id ||
+        payload?.charge_id ||
+        payload?.charge?.id ||
+        payload?.id ||
+        "";
+      const externalId =
+        payload?.data?.external_id ||
+        payload?.charge?.external_id ||
+        payload?.external_id ||
+        "";
+      let found = null;
+      if (typeof chargeId === "string" && chargeId)
+        found = await sql(
+          env,
+          "SELECT id FROM orders WHERE payment_id=? AND payment_provider='revantpay'",
+          [chargeId],
+        );
+      if ((!found || !found.rows.length) && typeof externalId === "string" && externalId)
+        found = await sql(
+          env,
+          "SELECT id FROM orders WHERE id=? AND payment_provider='revantpay'",
+          [externalId],
+        );
+      if (!found || !found.rows.length) return reply({ ok: true });
       const order = await getOrder(env, found.rows[0][0].value);
+      if (!order || !order.payment_id) return reply({ ok: true });
       await reconcile(env, config, order);
       return reply({ ok: true });
     }
@@ -131,8 +142,8 @@ export async function paymentApi(request, env) {
         return reply({ error: "Origem inválida." }, 403);
 
       const b = await request.json();
-      const gateway = b.gateway || "uvvipay";
-      if (!["uvvipay", "stripe"].includes(gateway))
+      const gateway = b.gateway || "revantpay";
+      if (!["revantpay", "stripe"].includes(gateway))
         return reply({ error: "Meio de pagamento inválido." }, 400);
       if (!/^[a-f0-9-]{36}$/.test(b.id || ""))
         return reply({ error: "Identificador inválido" }, 400);
@@ -178,7 +189,7 @@ export async function paymentApi(request, env) {
         typeof b.name !== "string" ||
         b.name.trim().length < 3 ||
         b.name.length > 150 ||
-        (gateway === "uvvipay" && !validCpf(cpf)) ||
+        (gateway === "revantpay" && !validCpf(cpf)) ||
         !/^\S+@\S+\.\S+$/.test(b.email || "")
       )
         return reply(
@@ -188,11 +199,14 @@ export async function paymentApi(request, env) {
       const amount = Math.ceil(
         (Math.round(Number(service.rate) * 100) * quantity) / 1000,
       );
-      if (amount < 100 || amount > 1000000)
+      const minAmount = gateway === "revantpay" ? 300 : 100;
+      if (amount < minAmount || amount > 1000000)
         return reply(
           {
             error:
-              "Valor do pedido fora do limite permitido (R$ 1 a R$ 10.000).",
+              gateway === "revantpay"
+                ? "Valor do pedido fora do limite permitido para Pix (R$ 3,00 a R$ 10.000)."
+                : "Valor do pedido fora do limite permitido (R$ 1 a R$ 10.000).",
           },
           400,
         );
@@ -206,7 +220,7 @@ export async function paymentApi(request, env) {
       const customer = await seal(env, {
         name: b.name.trim(),
         email: b.email,
-        cpf: gateway === "uvvipay" ? cpf : "",
+        cpf: gateway === "revantpay" ? cpf : "",
         locale: b.locale === "en" ? "en" : "pt",
         link: link.href,
       });
@@ -246,10 +260,13 @@ export async function paymentApi(request, env) {
           "refunded",
           "chargedback",
         ].includes(order.status)
-      )
-        await (order.payment_provider === "stripe"
-          ? reconcileStripe(env, config, order)
-          : reconcile(env, config, order));
+      ) {
+        // Legacy 'uvvipay' orders are not reconciled; only return their stored status.
+        if (order.payment_provider === "stripe")
+          await reconcileStripe(env, config, order);
+        else if (order.payment_provider === "revantpay")
+          await reconcile(env, config, order);
+      }
       const current = await getOrder(env, order.id);
       return reply({
         id: current.id,
@@ -266,6 +283,14 @@ export async function paymentApi(request, env) {
     }
     return reply({ error: "Não encontrado" }, 404);
   } catch {
+    if (path === "/api/admin/revant/test")
+      return reply(
+        {
+          error:
+            "Não foi possível testar o webhook. Confira a API Key e se a loja está acessível por HTTPS.",
+        },
+        503,
+      );
     if(path.startsWith('/api/admin/'))return reply({error:'Não foi possível registrar o webhook. Confira credenciais, permissões e URL pública HTTPS.'},503);
     return reply(
       {
@@ -282,71 +307,78 @@ async function checkoutReply(env, config, order, origin) {
   if (order.payment_id)
     return reply({
       id: order.id,
+      gateway: order.payment_provider,
       status: order.status,
       amount: Number(order.amount),
       pix: order.pix || "",
     });
+  if (order.payment_provider !== "revantpay")
+    return reply({ error: "Este meio de pagamento não está disponível." }, 400);
   const c = await unseal(env, order.customer);
-  const data = await uvvi(
+  const data = await revant(
     config,
-    "/v1/payments",
+    "/charges/pix",
     "POST",
     {
-      externalId: order.id,
-      amount: Number(order.amount),
-      paymentMethod: "pix",
-      customer: {
-        name: c.name,
-        email: c.email,
-        document: { number: c.cpf, type: "cpf" },
-      },
-      items: [
-        {
-          title: order.service_name,
-          quantity: 1,
-          unitPrice: Number(order.amount),
-        },
-      ],
+      amount: Number(order.amount) / 100,
+      description: order.service_name,
+      customer_name: c.name,
+      customer_email: c.email,
+      customer_cpf: c.cpf,
+      external_id: order.id,
+      webhook_url: origin + "/api/webhooks/revantpay",
+      metadata: { order_id: order.id },
     },
     order.id,
   );
-  if (!data.id || Number(data.amount) !== Number(order.amount))
+  const chargeId = data.charge_id || data.id;
+  const qrCode = data.pix?.qr_code;
+  if (
+    !chargeId ||
+    Math.round(Number(data.amount) * 100) !== Number(order.amount) ||
+    typeof qrCode !== "string" ||
+    !qrCode.trim() ||
+    (data.external_id !== undefined &&
+      data.external_id !== null &&
+      data.external_id !== order.id)
+  )
     throw Error("Resposta inválida");
   await sql(
     env,
     "UPDATE orders SET payment_id=?,pix=?,status='waiting_payment' WHERE id=? AND payment_id IS NULL",
-    [data.id, data.pix?.qrcode || "", order.id],
+    [chargeId, qrCode, order.id],
   );
   return reply({
     id: order.id,
+    gateway: "revantpay",
     status: "waiting_payment",
     amount: Number(order.amount),
-    pix: data.pix?.qrcode || "",
+    pix: qrCode,
   });
 }
 async function reconcile(env, config, order) {
-  const payment = await uvvi(
+  const payment = await revant(
     config,
-    "/v1/payments/" + encodeURIComponent(order.payment_id),
+    "/charges/" + encodeURIComponent(order.payment_id),
   );
+  const paymentId = payment.charge_id || payment.id;
   if (
-    payment.id !== order.payment_id ||
-    Number(payment.amount) !== Number(order.amount) ||
-    payment.externalReference !== order.id ||
-    payment.paymentMethod !== "pix"
+    paymentId !== order.payment_id ||
+    payment.external_id !== order.id ||
+    Math.round(Number(payment.amount) * 100) !== Number(order.amount) ||
+    (payment.method !== undefined &&
+      payment.method !== null &&
+      payment.method !== "pix")
   )
     throw Error("Pagamento divergente");
-  if (
-    ["refunded", "chargedback", "cancelled", "expired", "refused"].includes(
-      payment.status,
-    )
-  ) {
+  if (["cancelled", "refunded", "failed", "expired"].includes(payment.status)) {
+    const nextStatus = payment.status === "failed" ? "refused" : payment.status;
     await sql(env, "UPDATE orders SET status=? WHERE id=?", [
-      payment.status,
+      nextStatus,
       order.id,
     ]);
     return;
   }
-  if (payment.status !== "paid") return;
+  if (payment.status !== "approved" && payment.status !== "paid") return;
   await fulfillOrder(env, config, order);
 }

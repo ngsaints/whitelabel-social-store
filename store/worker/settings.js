@@ -17,13 +17,12 @@ export const secretFields = [
   "stripeWebhookSecret",
   "smmKey",
   "resendKey",
-  "uvviClientId",
-  "uvviClientSecret",
-  "webhookSecret",
+  "revantApiKey",
+  "revantWebhookSecret",
 ];
 export function publicSettings(value) {
   const safe = {
-    uvviEnabled: value.uvviEnabled !== false,
+    revantEnabled: value.revantEnabled !== false,
     stripeEnabled: Boolean(value.stripeEnabled),
     ...value,
   };
@@ -31,5 +30,8 @@ export function publicSettings(value) {
     safe[key] = "";
     safe[key + "Configured"] = Boolean(value[key]);
   }
+  // Credenciais da UvviPay de instalações antigas nunca vão para o navegador.
+  for (const key of ["uvviClientId", "uvviClientSecret", "webhookSecret"])
+    delete safe[key];
   return safe;
 }
