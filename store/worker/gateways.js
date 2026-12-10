@@ -1,10 +1,9 @@
 export function paymentMethods(config) {
   return [
-    ...(config.uvviEnabled !== false &&
-    config.uvviClientId &&
-    config.uvviClientSecret &&
-    config.webhookRegistered
-      ? ["uvvipay"]
+    ...(config.revantEnabled !== false &&
+    config.revantApiKey &&
+    config.revantWebhookSecret
+      ? ["revantpay"]
       : []),
     ...(config.stripeEnabled && config.stripeKey && config.stripeWebhookSecret
       ? ["stripe"]

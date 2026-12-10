@@ -25,7 +25,7 @@ Uma vitrine para Instagram, TikTok, YouTube e outros serviços do seu provedor. 
 | Catálogo com busca e filtros por rede        | Nome, logo, cor e frase da sua marca       |
 | Interface responsiva em português e inglês   | Margem sobre o custo e simulação de preço  |
 | Quantidade e preço antes do pagamento        | Câmbio manual e serviços ocultos           |
-| Pix UvviPay ou cartão via Stripe             | Chaves dos provedores protegidas no painel |
+| Pix Revant Pay ou cartão via Stripe          | Chaves dos provedores protegidas no painel |
 | Consulta do último pedido no mesmo navegador | Pedidos recentes e status da operação      |
 
 <details>
@@ -82,11 +82,11 @@ Exemplo: custo convertido de **R$ 10,00**, com acréscimo de **50%**, resulta em
 | :---------- | :-------------------------------- | :------------------------ |
 | **SMMhype** | Catálogo e envio de pedidos       | Painel → Integrações      |
 | **Resend**  | Código de acesso por e-mail       | Painel → Integrações      |
-| **UvviPay** | Checkout Pix                      | Painel → Pagamentos       |
+| **Revant Pay** | Checkout Pix                   | Painel → Pagamentos       |
 | **Stripe**  | Checkout hospedado para cartão    | Painel → Pagamentos       |
 | **Turso**   | Configurações, seleções e pedidos | Conexão inicial no `.env` |
 
-Ative UvviPay, Stripe ou ambas. As chaves de pagamento e os webhooks são configurados pelo painel. Para registrar os webhooks, a loja precisa de uma **URL pública HTTPS** acessível pelos provedores.
+Ative Revant Pay, Stripe ou ambas. As chaves de pagamento e os segredos de webhook são configurados pelo painel. Na Revant Pay, cadastre a URL `/api/webhooks/revantpay` na sua API Key no painel do provedor e cole o segredo do webhook no painel da loja. Para receber ou testar webhooks, a loja precisa de uma **URL pública HTTPS** acessível pelos provedores.
 
 **As cobranças desta versão são em BRL.** O idioma da interface não altera a moeda. Homologue as integrações no ambiente de testes antes de abrir vendas reais.
 
